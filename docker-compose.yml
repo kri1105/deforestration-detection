@@ -1,0 +1,28 @@
+# docker compose up --build   →  app on http://localhost:8501 + background worker
+#
+# The web process never runs the model: it queues detection jobs (FORESTWATCH_BACKGROUND=1)
+# and the worker runs them one at a time, plus the scheduled monitoring checks.
+x-common: &common
+  build: .
+  image: forestwatch-orbital
+  environment:
+    FORESTWATCH_HOME: /data/workspace
+    FORESTWATCH_BACKGROUND: "1"
+  volumes:
+    - workspace:/data/workspace                     # persistent: forests, results, jobs, usage log
+    - ./models/checkpoint:/app/models/checkpoint:ro   # trained model (python train.py + tools.evaluate)
+  restart: unless-stopped
+
+services:
+  app:
+    <<: *common
+    ports:
+      - "8501:8501"
+  worker:
+    <<: *common
+    command: ["python", "-m", "tools.worker", "--interval-hours", "24"]
+    healthcheck:
+      disable: true
+
+volumes:
+  workspace:

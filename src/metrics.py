@@ -1,89 +1,63 @@
+"""Masked losses and metrics. The model outputs logits; masks exclude ignored pixels."""
+import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
-class DiceLoss(nn.Module):
-    """Dice loss for semantic segmentation"""
-    
-    def __init__(self, smooth=1e-6):
+class MaskedBCEDiceLoss(nn.Module):
+    """w·BCE-with-logits + (1-w)·soft Dice, both over unmasked pixels only."""
+
+    def __init__(self, bce_weight=0.5, smooth=1.0):
         super().__init__()
-        self.smooth = smooth
-    
-    def forward(self, predictions, targets):
-        # Flatten
-        pred_flat = predictions.view(-1)
-        target_flat = targets.view(-1)
-        
-        # Dice coefficient
-        intersection = (pred_flat * target_flat).sum()
-        union = pred_flat.sum() + target_flat.sum()
-        
-        dice = 2 * (intersection + self.smooth) / (union + self.smooth)
-        return 1 - dice
+        self.w, self.smooth = bce_weight, smooth
+
+    def forward(self, logits, target, mask):
+        n = mask.sum().clamp_min(1.0)
+        bce = (F.binary_cross_entropy_with_logits(logits, target, reduction="none") * mask).sum() / n
+        p = torch.sigmoid(logits) * mask
+        t = target * mask
+        dice = 1 - (2 * (p * t).sum() + self.smooth) / (p.sum() + t.sum() + self.smooth)
+        return self.w * bce + (1 - self.w) * dice
 
 
-class CombinedLoss(nn.Module):
-    """Combined Dice + Binary Crossentropy loss"""
-    
-    def __init__(self, dice_weight=0.5, bce_weight=0.5):
-        super().__init__()
-        self.dice_weight = dice_weight
-        self.bce_weight = bce_weight
-        self.dice_loss = DiceLoss()
-        self.bce_loss = nn.BCELoss()
-    
-    def forward(self, predictions, targets):
-        dice = self.dice_loss(predictions, targets)
-        bce = self.bce_loss(predictions, targets)
-        return self.dice_weight * dice + self.bce_weight * bce
+class ThresholdSweep:
+    """Accumulates probability histograms for forest / non-forest pixels so IoU,
+    precision and recall can be read off at any decision threshold afterwards."""
 
+    def __init__(self, bins=200):
+        self.bins = bins
+        self.pos = np.zeros(bins, np.int64)
+        self.neg = np.zeros(bins, np.int64)
 
-class IoUMetric:
-    """Intersection over Union metric"""
-    
-    def __init__(self, threshold=0.5):
-        self.threshold = threshold
-        self.reset()
-    
-    def reset(self):
-        self.tp = 0
-        self.fp = 0
-        self.fn = 0
-    
-    def update(self, predictions, targets):
-        pred_binary = (predictions > self.threshold).float()
-        target_binary = targets.float()
-        
-        self.tp += (pred_binary * target_binary).sum().item()
-        self.fp += (pred_binary * (1 - target_binary)).sum().item()
-        self.fn += ((1 - pred_binary) * target_binary).sum().item()
-    
-    def compute(self):
-        iou = self.tp / (self.tp + self.fp + self.fn + 1e-6)
-        return iou
+    def update(self, probs, target, mask):
+        p = probs.detach().float().cpu().numpy().ravel()
+        t = target.detach().cpu().numpy().ravel() > 0.5
+        m = mask.detach().cpu().numpy().ravel() > 0.5
+        idx = np.minimum((p * self.bins).astype(np.int64), self.bins - 1)
+        self.pos += np.bincount(idx[m & t], minlength=self.bins)
+        self.neg += np.bincount(idx[m & ~t], minlength=self.bins)
 
+    def at(self, threshold):
+        k = int(round(threshold * self.bins))
+        tp = self.pos[k:].sum()
+        fn = self.pos[:k].sum()
+        fp = self.neg[k:].sum()
+        tn = self.neg[:k].sum()
+        total = max(1, tp + fn + fp + tn)
+        return {
+            "threshold": round(float(threshold), 3),
+            "iou_forest": float(tp / max(1, tp + fp + fn)),
+            "iou_nonforest": float(tn / max(1, tn + fp + fn)),
+            "precision": float(tp / max(1, tp + fp)),
+            "recall": float(tp / max(1, tp + fn)),
+            "accuracy": float((tp + tn) / total),
+            "forest_share_true": float((tp + fn) / total),
+            "forest_share_pred": float((tp + fp) / total),
+            "pixels": int(total),
+        }
 
-class DiceMetric:
-    """Dice coefficient metric"""
-    
-    def __init__(self, threshold=0.5):
-        self.threshold = threshold
-        self.reset()
-    
-    def reset(self):
-        self.dice_scores = []
-    
-    def update(self, predictions, targets):
-        pred_binary = (predictions > self.threshold).float()
-        target_binary = targets.float()
-        
-        # Dice per sample
-        intersection = (pred_binary * target_binary).sum(dim=[1, 2, 3])
-        union = pred_binary.sum(dim=[1, 2, 3]) + target_binary.sum(dim=[1, 2, 3])
-        
-        dice = 2 * intersection / (union + 1e-6)
-        self.dice_scores.extend(dice.cpu().numpy())
-    
-    def compute(self):
-        import numpy as np
-        return np.mean(self.dice_scores) if self.dice_scores else 0.0
+    def best(self, lo=0.2, hi=0.8):
+        """Threshold maximising the mean of forest and non-forest IoU."""
+        cands = [self.at(t) for t in np.arange(lo, hi + 1e-9, 0.01)]
+        return max(cands, key=lambda m: m["iou_forest"] + m["iou_nonforest"])

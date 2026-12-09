@@ -69,6 +69,31 @@
   const $ = id => document.getElementById(id);
   const hint = (msg, err) => { const h = $('hint'); h.textContent = msg || ''; h.className = 'bc' + (msg ? ' show' : '') + (err ? ' err' : ''); };
 
+  // Handshake FIRST so the iframe gets a height even if the globe fails to load.
+  let applyArgs = null, pendingArgs = null;
+  window.addEventListener('message', ev => {
+    const d = ev.data;
+    if (!d || d.type !== 'streamlit:render') return;
+    setHeight();
+    if (applyArgs) applyArgs(d.args || {}); else pendingArgs = d.args || {};
+  });
+  addEventListener('resize', setHeight);
+  post('streamlit:componentReady', { apiVersion: 1 });
+  setHeight();
+
+  const fail = msg => {
+    $('cesium').innerHTML = '<div style="position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;' +
+      'font:12px/1.7 JetBrains Mono,monospace;letter-spacing:.08em;color:#ff6a2b">GLOBE FAILED TO LOAD<br><span style="color:#7f948a">' +
+      String(msg).replace(/</g, '&lt;') + '</span></div>';
+    console.error('[forest_globe]', msg);
+  };
+  if (!window.Cesium) { fail('CesiumJS could not be downloaded from cdn.jsdelivr.net — check the network / ad-blocker.'); return; }
+  if (!document.createElement('canvas').getContext('webgl2') && !document.createElement('canvas').getContext('webgl')) {
+    fail('WebGL is disabled in this browser. Enable hardware acceleration and reload.'); return;
+  }
+  try { init(); } catch (e) { fail(e && e.message ? e.message : e); }
+
+  function init() {
   // ---------------- Viewer ----------------
   const imagery = new Cesium.UrlTemplateImageryProvider({
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
@@ -104,15 +129,17 @@
   const toLonLat = c => { const g = Cesium.Cartographic.fromCartesian(c); return [+Cesium.Math.toDegrees(g.longitude).toFixed(6), +Cesium.Math.toDegrees(g.latitude).toFixed(6)]; };
   const ringLL = () => { const r = pts.map(toLonLat); if (r.length) r.push(r[0]); return r; };
   function areaKm2(ll) {
+    // Spherical polygon area — must match ui/geo.py polygon_area_km2.
     const p = ll.slice(0, -1); if (p.length < 3) return 0;
-    const lat0 = p.reduce((s, q) => s + q[1], 0) / p.length * Math.PI / 180;
-    const k = Math.PI / 180 * 6371.0088;
+    const R = 6371.0088, rad = Math.PI / 180;
     let s = 0;
     for (let i = 0; i < p.length; i++) {
       const a = p[i], b = p[(i + 1) % p.length];
-      s += a[0] * k * Math.cos(lat0) * b[1] * k - b[0] * k * Math.cos(lat0) * a[1] * k;
+      let dl = (b[0] - a[0]) * rad;
+      dl = ((dl + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+      s += dl * (2 + Math.sin(a[1] * rad) + Math.sin(b[1] * rad));
     }
-    return Math.abs(s) / 2;
+    return Math.abs(s) * R * R / 2;
   }
 
   function redraw() {
@@ -228,10 +255,7 @@
   });
 
   // ---------------- Messages from Python ----------------
-  window.addEventListener('message', ev => {
-    const d = ev.data;
-    if (!d || d.type !== 'streamlit:render') return;
-    const a = d.args || {};
+  applyArgs = a => {
     if (a.sync_id === lastSync) return;     // only programmatic changes are applied
     lastSync = a.sync_id;
     mode = 'idle'; drag = null;
@@ -240,11 +264,9 @@
     pts = ring.map(p => Cesium.Cartesian3.fromDegrees(p[0], p[1]));
     redraw(); hint('');
     if (pts.length) { spin = false; flyToPts(a.fly ? 3.5 : 0); }
-  });
-
-  addEventListener('resize', setHeight);
-  setHeight();
-  post('streamlit:componentReady', { apiVersion: 1 });
+  };
+  if (pendingArgs) applyArgs(pendingArgs);
+  }  // init
 })();
 </script>
 </body>

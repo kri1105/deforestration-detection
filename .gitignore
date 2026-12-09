@@ -20,3 +20,4 @@ data/
 models/checkpoint/
 results/
 node_modules/
+workspace/

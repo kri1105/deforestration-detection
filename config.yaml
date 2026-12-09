@@ -1,0 +1,43 @@
+# Model Configuration
+model:
+  in_channels: 3
+  out_channels: 1
+  features: 64
+  bilinear: true
+
+# Training Configuration
+training:
+  batch_size: 16
+  num_workers: 4
+  learning_rate: 1e-3
+  epochs: 50
+  
+# Data Configuration
+data:
+  train_size: 0.8
+  val_size: 0.1
+  test_size: 0.1
+  image_size: 256
+  
+# Augmentation Configuration
+augmentation:
+  rotation: 20
+  h_flip: true
+  v_flip: true
+  brightness: 0.2
+
+# Inference Configuration
+inference:
+  threshold: 0.5
+  device: cuda  # or 'cpu'
+
+# Change Detection Configuration
+change_detection:
+  min_area_pixels: 100  # Minimum area in pixels
+  pixel_to_km2: 0.01   # Conversion factor
+
+# Paths
+paths:
+  data_dir: data/
+  checkpoint_dir: models/checkpoint/
+  output_dir: results/

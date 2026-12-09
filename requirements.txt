@@ -1,0 +1,42 @@
+# Deep Learning
+torch==2.0.0
+torchvision==0.15.1
+pytorch-lightning==2.1.0
+
+# Data Processing & Geospatial
+numpy==1.24.4
+pandas==2.0.0
+rasterio==1.3.11
+geopandas==0.13.0
+shapely==2.0.0
+
+# Image Processing
+Pillow==10.0.0
+scikit-image==0.21.0
+opencv-python==4.8.0.76
+
+# Visualization
+matplotlib==3.8.0
+plotly==5.17.0
+folium==0.14.0
+seaborn==0.13.0
+
+# Web App
+streamlit==1.28.0
+streamlit-folium==0.11.0
+pyarrow==14.0.2
+
+# Data Download & API
+requests==2.31.0
+sentinelsat==1.1.1
+
+# Utilities
+pyyaml==6.0
+tqdm==4.66.0
+python-dotenv==1.0.0
+
+# Development
+jupyter==1.0.0
+ipywidgets==8.1.0
+pytest==7.4.0
+black==23.9.0

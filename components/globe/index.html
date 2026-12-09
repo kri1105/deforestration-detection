@@ -1,0 +1,251 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;400;500&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.113.0/Build/Cesium/Widgets/widgets.css">
+<script>window.CESIUM_BASE_URL = 'https://cdn.jsdelivr.net/npm/cesium@1.113.0/Build/Cesium/';</script>
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.113.0/Build/Cesium/Cesium.js"></script>
+<style>
+  :root{--line:rgba(180,255,210,.16);--line2:rgba(180,255,210,.3);--text:#e9f1ec;--muted:#7f948a;--green:#4ade80;--loss:#ff6a2b;
+        --mono:'JetBrains Mono',ui-monospace,monospace;--sans:'Inter Tight',system-ui,sans-serif}
+  html,body{margin:0;height:100%;background:#050706;overflow:hidden;color:var(--text);font-family:var(--sans)}
+  #wrap{position:relative;height:640px;border:1px dashed var(--line2);background:#000}
+  #cesium{position:absolute;inset:0}
+  .cesium-viewer-bottom{opacity:.55;transform:scale(.85);transform-origin:right bottom;right:6px;left:auto}
+  .cesium-widget-credits{font-size:10px}
+  .tl,.tr,.bl,.bc{position:absolute;z-index:5}
+  .tl{left:14px;top:14px;display:flex;gap:8px;flex-wrap:wrap;max-width:62%}
+  .tr{right:14px;top:14px}
+  .bl{left:14px;bottom:14px;font-family:var(--mono);font-size:11px;line-height:1.7;color:var(--muted)}
+  .bl b{color:var(--text);font-weight:400;display:inline-block;min-width:96px}
+  .bc{left:50%;transform:translateX(-50%);bottom:16px;font-family:var(--mono);font-size:11px;letter-spacing:.1em;
+      color:var(--text);background:rgba(5,7,6,.8);border:1px dashed var(--line2);padding:7px 12px;display:none;white-space:nowrap}
+  .bc.show{display:block}
+  .bc.err{color:var(--loss);border-color:rgba(255,106,43,.6)}
+  button,.search input{font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;
+      background:rgba(5,7,6,.78);color:var(--text);border:1px dashed var(--line2);padding:8px 12px;cursor:pointer;backdrop-filter:blur(6px)}
+  button:hover{border-color:var(--green);color:var(--green)}
+  button.on{background:var(--green);color:#03140a;border:1px solid var(--green)}
+  button:disabled{opacity:.35;cursor:default}
+  .search{display:flex}
+  .search input{text-transform:none;letter-spacing:.04em;width:220px;cursor:text;outline:none}
+  .search input:focus{border-color:var(--green)}
+  .search button{border-left:0}
+  .reticle{position:absolute;left:50%;top:50%;width:26px;height:26px;margin:-13px;z-index:4;pointer-events:none;opacity:.35}
+  .reticle:before,.reticle:after{content:"";position:absolute;background:var(--green)}
+  .reticle:before{left:12px;top:0;width:1px;height:26px}.reticle:after{top:12px;left:0;height:1px;width:26px}
+  #area{font-family:var(--mono);font-size:11px;color:var(--green);letter-spacing:.1em;align-self:center;padding:0 4px}
+  @media(max-width:640px){.search input{width:130px}.tl{max-width:100%}.tr{top:58px}}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="cesium"></div>
+  <div class="reticle"></div>
+  <div class="tl">
+    <button id="draw">Draw boundary</button>
+    <button id="finish" disabled>Finish</button>
+    <button id="undo" disabled>Undo</button>
+    <span id="area"></span>
+  </div>
+  <div class="tr">
+    <form class="search" id="search"><input id="q" placeholder="Search a place…" autocomplete="off"><button type="submit">Go</button></form>
+  </div>
+  <div class="bl">
+    LAT <b id="lat">—</b><br>LON <b id="lon">—</b><br>ALT <b id="alt">—</b>
+  </div>
+  <div class="bc" id="hint"></div>
+</div>
+
+<script>
+(function () {
+  // ---------------- Streamlit component protocol (no build step) ----------------
+  const post = (type, extra) => window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, extra || {}), '*');
+  const setValue = v => post('streamlit:setComponentValue', { value: v, dataType: 'json' });
+  const setHeight = () => post('streamlit:setFrameHeight', { height: document.getElementById('wrap').offsetHeight + 2 });
+
+  const $ = id => document.getElementById(id);
+  const hint = (msg, err) => { const h = $('hint'); h.textContent = msg || ''; h.className = 'bc' + (msg ? ' show' : '') + (err ? ' err' : ''); };
+
+  // ---------------- Viewer ----------------
+  const imagery = new Cesium.UrlTemplateImageryProvider({
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    maximumLevel: 19,
+    credit: 'Basemap © Esri, Maxar, Earthstar Geographics (navigation only, undated)'
+  });
+  const viewer = new Cesium.Viewer('cesium', {
+    baseLayer: new Cesium.ImageryLayer(imagery),
+    baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
+    navigationHelpButton: false, animation: false, timeline: false, fullscreenButton: false,
+    infoBox: false, selectionIndicator: false, requestRenderMode: false
+  });
+  const scene = viewer.scene;
+  scene.backgroundColor = Cesium.Color.BLACK;
+  scene.skyBox.show = false; scene.sun.show = false; scene.moon.show = false;
+  scene.globe.baseColor = Cesium.Color.fromCssColorString('#0a120d');
+  scene.globe.showGroundAtmosphere = true;
+  scene.screenSpaceCameraController.minimumZoomDistance = 300;
+  viewer.cesiumWidget.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+  viewer.camera.setView({ destination: Cesium.Cartesian3.fromDegrees(-48, 2, 2.3e7) });
+
+  const GREEN = Cesium.Color.fromCssColorString('#4ade80');
+  const ell = scene.globe.ellipsoid;
+
+  // ---------------- Selection state ----------------
+  let pts = [];            // Cartesian3 vertices (open ring)
+  let mode = 'idle';       // 'idle' | 'drawing'
+  let drag = null;         // index of vertex being dragged
+  let lastSync = null;
+  let spin = true;
+  let lastClick = { t: 0, x: -99, y: -99 };
+
+  const toLonLat = c => { const g = Cesium.Cartographic.fromCartesian(c); return [+Cesium.Math.toDegrees(g.longitude).toFixed(6), +Cesium.Math.toDegrees(g.latitude).toFixed(6)]; };
+  const ringLL = () => { const r = pts.map(toLonLat); if (r.length) r.push(r[0]); return r; };
+  function areaKm2(ll) {
+    const p = ll.slice(0, -1); if (p.length < 3) return 0;
+    const lat0 = p.reduce((s, q) => s + q[1], 0) / p.length * Math.PI / 180;
+    const k = Math.PI / 180 * 6371.0088;
+    let s = 0;
+    for (let i = 0; i < p.length; i++) {
+      const a = p[i], b = p[(i + 1) % p.length];
+      s += a[0] * k * Math.cos(lat0) * b[1] * k - b[0] * k * Math.cos(lat0) * a[1] * k;
+    }
+    return Math.abs(s) / 2;
+  }
+
+  function redraw() {
+    viewer.entities.removeAll();
+    if (pts.length >= 3) {
+      viewer.entities.add({ polygon: { hierarchy: new Cesium.PolygonHierarchy(pts.slice()), material: GREEN.withAlpha(mode === 'drawing' ? .12 : .22), height: 0 } });
+    }
+    if (pts.length >= 2) {
+      const line = mode === 'drawing' ? pts.slice() : pts.concat([pts[0]]);
+      viewer.entities.add({ polyline: { positions: line, width: 2, material: new Cesium.PolylineDashMaterialProperty({ color: GREEN, dashLength: 14 }), arcType: Cesium.ArcType.GEODESIC } });
+    }
+    pts.forEach((p, i) => {
+      const e = viewer.entities.add({ position: p, point: { pixelSize: mode === 'drawing' ? 7 : 10, color: Cesium.Color.BLACK, outlineColor: GREEN, outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY } });
+      e.vi = i;
+    });
+    const a = areaKm2(ringLL());
+    $('area').textContent = pts.length >= 3 ? `${(a * 100).toLocaleString(undefined, { maximumFractionDigits: 0 })} HA · ${a.toFixed(2)} KM²` : '';
+    $('finish').disabled = !(mode === 'drawing' && pts.length >= 3);
+    $('undo').disabled = !(mode === 'drawing' && pts.length > 0);
+    $('draw').classList.toggle('on', mode === 'drawing');
+    $('draw').textContent = mode === 'drawing' ? 'Cancel' : (pts.length ? 'Redraw' : 'Draw boundary');
+  }
+
+  function commit() {
+    const ring = ringLL();
+    setValue({ ring, area_km2: areaKm2(ring), t: Date.now() });
+  }
+
+  function startDrawing() { mode = 'drawing'; pts = []; spin = false; redraw(); hint('CLICK TO PLACE VERTICES · DOUBLE-CLICK OR FINISH TO CLOSE'); }
+  function finish() {
+    if (pts.length < 3) { hint('A BOUNDARY NEEDS AT LEAST 3 VERTICES', true); return; }
+    mode = 'idle'; redraw(); commit();
+    hint('DRAG A VERTEX TO EDIT THE BOUNDARY'); setTimeout(() => hint(''), 3500);
+  }
+
+  $('draw').onclick = () => { if (mode === 'drawing') { mode = 'idle'; pts = []; redraw(); hint(''); commit(); } else startDrawing(); };
+  $('finish').onclick = finish;
+  $('undo').onclick = () => { pts.pop(); redraw(); };
+
+  // ---------------- Pointer interaction ----------------
+  const h = new Cesium.ScreenSpaceEventHandler(scene.canvas);
+  const pickGround = pos => viewer.camera.pickEllipsoid(pos, ell);
+
+  h.setInputAction(ev => {
+    if (mode !== 'drawing') return;
+    const now = performance.now();
+    const dup = now - lastClick.t < 350 && Math.abs(ev.position.x - lastClick.x) < 4 && Math.abs(ev.position.y - lastClick.y) < 4;
+    lastClick = { t: now, x: ev.position.x, y: ev.position.y };
+    if (dup) return;                       // second click of a double-click
+    const c = pickGround(ev.position);
+    if (c) { pts.push(c); redraw(); }
+  }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+  h.setInputAction(() => { if (mode === 'drawing') finish(); }, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+
+  h.setInputAction(ev => {
+    spin = false;
+    if (mode !== 'idle' || !pts.length) return;
+    const picked = scene.pick(ev.position);
+    if (picked && picked.id && picked.id.vi !== undefined) {
+      drag = picked.id.vi;
+      scene.screenSpaceCameraController.enableInputs = false;
+    }
+  }, Cesium.ScreenSpaceEventType.LEFT_DOWN);
+
+  h.setInputAction(ev => {
+    if (drag === null) return;
+    const c = pickGround(ev.endPosition);
+    if (c) { pts[drag] = c; redraw(); }
+  }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+  h.setInputAction(() => {
+    if (drag === null) return;
+    drag = null; scene.screenSpaceCameraController.enableInputs = true; commit();
+  }, Cesium.ScreenSpaceEventType.LEFT_UP);
+
+  scene.canvas.addEventListener('wheel', () => { spin = false; }, { passive: true });
+
+  // ---------------- Camera helpers ----------------
+  function flyToPts(duration) {
+    if (!pts.length) return;
+    const r = Cesium.Rectangle.fromCartographicArray(pts.map(p => Cesium.Cartographic.fromCartesian(p)));
+    const w = r.east - r.west, hgt = r.north - r.south;
+    const padded = new Cesium.Rectangle(r.west - w * .9, r.south - hgt * .9, r.east + w * .9, r.north + hgt * .9);
+    spin = false;
+    viewer.camera.flyTo({ destination: padded, duration: duration === undefined ? 3 : duration });
+  }
+
+  $('search').addEventListener('submit', async e => {
+    e.preventDefault();
+    const q = $('q').value.trim(); if (!q) return;
+    hint('SEARCHING…');
+    try {
+      const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(q));
+      const j = await r.json();
+      if (!j.length) { hint('NO PLACE FOUND FOR "' + q.toUpperCase() + '"', true); return; }
+      const [s, n, w, ea] = j[0].boundingbox.map(Number);
+      spin = false; hint('');
+      viewer.camera.flyTo({ destination: Cesium.Rectangle.fromDegrees(w, s, ea, n), duration: 3 });
+    } catch (err) { hint('SEARCH UNAVAILABLE', true); }
+  });
+
+  // ---------------- HUD + idle spin ----------------
+  let frame = 0;
+  scene.postRender.addEventListener(() => {
+    if (spin) viewer.camera.rotate(Cesium.Cartesian3.UNIT_Z, -0.0009);
+    if (++frame % 8) return;
+    const g = viewer.camera.positionCartographic;
+    const la = Cesium.Math.toDegrees(g.latitude), lo = Cesium.Math.toDegrees(g.longitude);
+    $('lat').textContent = Math.abs(la).toFixed(3) + '°' + (la >= 0 ? 'N' : 'S');
+    $('lon').textContent = Math.abs(lo).toFixed(3) + '°' + (lo >= 0 ? 'E' : 'W');
+    $('alt').textContent = Math.round(g.height / 1000).toLocaleString() + ' KM';
+  });
+
+  // ---------------- Messages from Python ----------------
+  window.addEventListener('message', ev => {
+    const d = ev.data;
+    if (!d || d.type !== 'streamlit:render') return;
+    const a = d.args || {};
+    if (a.sync_id === lastSync) return;     // only programmatic changes are applied
+    lastSync = a.sync_id;
+    mode = 'idle'; drag = null;
+    const ring = Array.isArray(a.polygon) ? a.polygon.slice() : [];
+    if (ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]) ring.pop();
+    pts = ring.map(p => Cesium.Cartesian3.fromDegrees(p[0], p[1]));
+    redraw(); hint('');
+    if (pts.length) { spin = false; flyToPts(a.fly ? 3.5 : 0); }
+  });
+
+  addEventListener('resize', setHeight);
+  setHeight();
+  post('streamlit:componentReady', { apiVersion: 1 });
+})();
+</script>
+</body>
+</html>

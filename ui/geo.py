@@ -1,28 +1,45 @@
 """Geometry helpers for forest selections (lon/lat rings, WGS84)."""
 import math
+from pathlib import Path
 
 try:
     from shapely.geometry import Polygon as _ShapelyPolygon
 except Exception:  # shapely is optional for validation
     _ShapelyPolygon = None
 
-# Initial local-demo limit. A benchmark starting point, not a satellite limit.
-MAX_KM2 = 100.0
-
 EARTH_R_KM = 6371.0088
+DEFAULT_MAX_KM2 = 10_000.0   # ≈ one Sentinel-2 tile (110 km × 110 km ≈ 12,100 km²)
 
-# Bundled demo selection: forest frontier in Rondônia, Brazil.
+
+def _load_max_km2():
+    """Read selection.max_area_km2 from config.yaml; fall back to the default."""
+    try:
+        import yaml
+        cfg = yaml.safe_load((Path(__file__).resolve().parent.parent / "config.yaml").read_text()) or {}
+        return float(cfg.get("selection", {}).get("max_area_km2", DEFAULT_MAX_KM2))
+    except Exception:
+        return DEFAULT_MAX_KM2
+
+
+# A processing-cost guard, not a satellite limit. Change it in config.yaml.
+MAX_KM2 = _load_max_km2()
+
+# Bundled demo selection: active clearing frontier near Ponta do Abunã on the
+# Amazonas–Rondônia border, Brazil. Forest blocks visible in 2018 Sentinel-2 imagery
+# are pasture by 2026.
 DEMO_FOREST = {
-    "name": "Rondônia frontier (demo)",
+    "name": "Ponta do Abunã frontier (demo)",
+    "baseline_year": 2018,
     "ring": [
-        [-62.8290, -10.8280],
-        [-62.7980, -10.8235],
-        [-62.7715, -10.8300],
-        [-62.7700, -10.8560],
-        [-62.7790, -10.8735],
-        [-62.8120, -10.8760],
-        [-62.8300, -10.8610],
-        [-62.8290, -10.8280],
+        [-65.7300, -9.2200],
+        [-65.6980, -9.2180],
+        [-65.6700, -9.2230],
+        [-65.6690, -9.2520],
+        [-65.6760, -9.2800],
+        [-65.7050, -9.2810],
+        [-65.7310, -9.2760],
+        [-65.7320, -9.2480],
+        [-65.7300, -9.2200],
     ],
 }
 
@@ -36,18 +53,20 @@ def open_ring(ring):
 
 
 def polygon_area_km2(ring):
-    """Approximate area via a local equirectangular projection (fine for <~100 km)."""
+    """Spherical polygon area (Chamberlain & Duquette, 2007).
+
+    Accurate to well under 1% for selections up to thousands of km², unlike a flat
+    local projection whose error grows with size and latitude span.
+    """
     pts = open_ring(ring)
     if len(pts) < 3:
         return 0.0
-    lat0 = math.radians(sum(p[1] for p in pts) / len(pts))
-    kx = math.radians(1) * EARTH_R_KM * math.cos(lat0)
-    ky = math.radians(1) * EARTH_R_KM
-    xy = [(p[0] * kx, p[1] * ky) for p in pts]
     s = 0.0
-    for (x1, y1), (x2, y2) in zip(xy, xy[1:] + xy[:1]):
-        s += x1 * y2 - x2 * y1
-    return abs(s) / 2.0
+    for (lon1, lat1), (lon2, lat2) in zip(pts, pts[1:] + pts[:1]):
+        dlon = math.radians(lon2 - lon1)
+        dlon = (dlon + math.pi) % (2 * math.pi) - math.pi   # handle the antimeridian
+        s += dlon * (2 + math.sin(math.radians(lat1)) + math.sin(math.radians(lat2)))
+    return abs(s) * EARTH_R_KM ** 2 / 2.0
 
 
 def validate_ring(ring):
@@ -64,41 +83,6 @@ def validate_ring(ring):
     if area <= 0.001:
         return False, "Boundary is too small to analyse.", area
     if area > MAX_KM2:
-        return False, f"Selection is {area:,.0f} km². The current limit is {MAX_KM2:.0f} km².", area
+        return False, f"Selection is {area:,.0f} km². The limit is {MAX_KM2:,.0f} km² (config.yaml → selection.max_area_km2).", area
     return True, "Boundary is valid.", area
 
-
-def bbox(ring):
-    pts = open_ring(ring)
-    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-    return min(xs), min(ys), max(xs), max(ys)
-
-
-def demo_clearing(ring):
-    """Illustrative 'fishbone' clearing for the demo forest only. NOT model output."""
-    x0, y0, x1, y1 = bbox(ring)
-    w, h = x1 - x0, y1 - y0
-
-    def rect(ax, ay, bx, by):
-        return [[ax, ay], [bx, ay], [bx, by], [ax, by], [ax, ay]]
-
-    feats = []
-    sx = x0 + 0.62 * w
-    feats.append(rect(sx, y0 + 0.14 * h, sx + 0.035 * w, y1 - 0.12 * h))  # road spine
-    for i in range(6):
-        ry = y0 + (0.2 + i * 0.11) * h
-        length = (0.16 + 0.05 * (i % 3)) * w
-        side = -1 if i % 2 == 0 else 1
-        if side < 0:
-            feats.append(rect(sx - length, ry, sx, ry + 0.045 * h))
-        else:
-            feats.append(rect(sx + 0.035 * w, ry, sx + 0.035 * w + length * 0.7, ry + 0.045 * h))
-    area_ha = sum(polygon_area_km2(f) for f in feats) * 100
-    geojson = {
-        "type": "FeatureCollection",
-        "features": [
-            {"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": [f]}}
-            for f in feats
-        ],
-    }
-    return geojson, area_ha

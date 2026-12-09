@@ -1,156 +1,101 @@
-import torch
-import torch.optim as optim
-from pathlib import Path
-from tqdm import tqdm
-import json
-from datetime import datetime
+"""Training loop. Checkpoints carry everything needed to reproduce predictions:
+architecture, band order, reflectance scaling, normalisation, threshold and scope."""
+from __future__ import annotations
 
-from models.unet import UNet
-from src.metrics import CombinedLoss, DiceMetric, IoUMetric
+import json
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import torch
+
+from src.metrics import MaskedBCEDiceLoss, ThresholdSweep
+
+FORMAT_VERSION = 1
+
+
+def pick_device(preferred: str | None = None) -> torch.device:
+    if preferred and preferred != "auto":
+        return torch.device(preferred)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
 
 
 class Trainer:
-    """Model trainer for forest segmentation"""
-    
-    def __init__(self, model, device, learning_rate=1e-3, checkpoint_dir="checkpoints"):
+    def __init__(self, model, device, learning_rate=1e-3, weight_decay=1e-4, epochs=25,
+                 steps_per_epoch=100, checkpoint_path="models/checkpoint/forest_unet.pt", metadata=None):
         self.model = model.to(device)
         self.device = device
-        self.checkpoint_dir = Path(checkpoint_dir)
-        self.checkpoint_dir.mkdir(exist_ok=True)
-        
-        self.criterion = CombinedLoss(dice_weight=0.5, bce_weight=0.5)
-        self.optimizer = optim.Adam(self.model.parameters(), lr=learning_rate)
-        self.scheduler = optim.lr_scheduler.ReduceLROnPlateau(
-            self.optimizer, mode='max', factor=0.5, patience=5, verbose=True
-        )
-        
-        self.history = {
-            'train_loss': [],
-            'val_loss': [],
-            'val_dice': [],
-            'val_iou': []
-        }
-        self.best_iou = 0
-    
-    def train_epoch(self, train_loader):
-        """Train for one epoch"""
+        self.criterion = MaskedBCEDiceLoss()
+        self.optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
+        self.scheduler = torch.optim.lr_scheduler.OneCycleLR(
+            self.optimizer, max_lr=learning_rate, epochs=epochs, steps_per_epoch=steps_per_epoch)
+        self.checkpoint_path = Path(checkpoint_path)
+        self.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        self.metadata = metadata or {}
+        self.history = []
+        self.best_score = -1.0
+
+    def train_epoch(self, loader):
         self.model.train()
-        total_loss = 0
-        
-        pbar = tqdm(train_loader, desc="Training")
-        for images, masks in pbar:
-            images = images.to(self.device)
-            masks = masks.to(self.device)
-            
-            # Forward pass
-            self.optimizer.zero_grad()
-            predictions = self.model(images)
-            loss = self.criterion(predictions, masks)
-            
-            # Backward pass
+        total, n = 0.0, 0
+        for x, y, m in loader:
+            x, y, m = x.to(self.device), y.to(self.device), m.to(self.device)
+            self.optimizer.zero_grad(set_to_none=True)
+            loss = self.criterion(self.model(x), y, m)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
             self.optimizer.step()
-            
-            total_loss += loss.item()
-            pbar.set_postfix({'loss': f'{loss.item():.4f}'})
-        
-        return total_loss / len(train_loader)
-    
-    def validate(self, val_loader):
-        """Validate the model"""
+            self.scheduler.step()
+            total += loss.item()
+            n += 1
+        return total / max(1, n)
+
+    @torch.no_grad()
+    def evaluate(self, loader):
         self.model.eval()
-        total_loss = 0
-        dice_metric = DiceMetric()
-        iou_metric = IoUMetric()
-        
-        with torch.no_grad():
-            pbar = tqdm(val_loader, desc="Validation")
-            for images, masks in pbar:
-                images = images.to(self.device)
-                masks = masks.to(self.device)
-                
-                # Forward pass
-                predictions = self.model(images)
-                loss = self.criterion(predictions, masks)
-                
-                # Update metrics
-                total_loss += loss.item()
-                dice_metric.update(predictions, masks)
-                iou_metric.update(predictions, masks)
-                
-                pbar.set_postfix({'loss': f'{loss.item():.4f}'})
-        
-        avg_loss = total_loss / len(val_loader)
-        dice = dice_metric.compute()
-        iou = iou_metric.compute()
-        
-        return avg_loss, dice, iou
-    
-    def fit(self, train_loader, val_loader, epochs=50):
-        """Train the model"""
-        print(f"Training on {self.device}")
-        print(f"Model parameters: {sum(p.numel() for p in self.model.parameters()):,}")
-        
+        sweep, total, n = ThresholdSweep(), 0.0, 0
+        for x, y, m in loader:
+            x, y, m = x.to(self.device), y.to(self.device), m.to(self.device)
+            logits = self.model(x)
+            total += self.criterion(logits, y, m).item()
+            n += 1
+            sweep.update(torch.sigmoid(logits), y, m)
+        return total / max(1, n), sweep
+
+    def fit(self, train_loader, val_loader, epochs):
         for epoch in range(1, epochs + 1):
-            print(f"\n{'='*50}")
-            print(f"Epoch {epoch}/{epochs}")
-            print(f"{'='*50}")
-            
-            # Train
+            t0 = time.time()
             train_loss = self.train_epoch(train_loader)
-            
-            # Validate
-            val_loss, dice, iou = self.validate(val_loader)
-            
-            # Update history
-            self.history['train_loss'].append(train_loss)
-            self.history['val_loss'].append(val_loss)
-            self.history['val_dice'].append(dice)
-            self.history['val_iou'].append(iou)
-            
-            print(f"\nTrain Loss: {train_loss:.4f}")
-            print(f"Val Loss: {val_loss:.4f} | Dice: {dice:.4f} | IoU: {iou:.4f}")
-            
-            # Scheduler step
-            self.scheduler.step(iou)
-            
-            # Save best model
-            if iou > self.best_iou:
-                self.best_iou = iou
-                self.save_checkpoint(epoch, is_best=True)
-                print(f"✓ New best model saved! IoU: {iou:.4f}")
-        
-        # Save final model
-        self.save_checkpoint(epochs, is_best=False)
-        self.save_history()
-    
-    def save_checkpoint(self, epoch, is_best=False):
-        """Save model checkpoint"""
-        checkpoint = {
-            'epoch': epoch,
-            'model_state': self.model.state_dict(),
-            'optimizer_state': self.optimizer.state_dict(),
-            'best_iou': self.best_iou,
+            val_loss, sweep = self.evaluate(val_loader)
+            best = sweep.best()
+            score = (best["iou_forest"] + best["iou_nonforest"]) / 2
+            self.history.append({"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss, **best,
+                                 "seconds": round(time.time() - t0, 1)})
+            flag = ""
+            if score > self.best_score:
+                self.best_score = score
+                self.save(epoch, best)
+                flag = "  ✓ saved"
+            print(f"epoch {epoch:3d}/{epochs}  train {train_loss:.4f}  val {val_loss:.4f}  "
+                  f"IoU forest {best['iou_forest']:.3f} non-forest {best['iou_nonforest']:.3f} "
+                  f"@t={best['threshold']:.2f}  ({time.time() - t0:.0f}s){flag}", flush=True)
+        (self.checkpoint_path.parent / "history.json").write_text(json.dumps(self.history, indent=2))
+        return self.history
+
+    def save(self, epoch, val_metrics):
+        state = {k: v.detach().cpu() for k, v in self.model.state_dict().items()}
+        ckpt = {
+            "format_version": FORMAT_VERSION,
+            "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "epoch": epoch,
+            "model_config": dict(self.model.config),
+            "model_state": state,
+            "threshold": val_metrics["threshold"],
+            "val_metrics": val_metrics,
+            **self.metadata,
         }
-        
-        filename = "best.pt" if is_best else f"checkpoint_epoch_{epoch}.pt"
-        filepath = self.checkpoint_dir / filename
-        
-        torch.save(checkpoint, filepath)
-    
-    def save_history(self):
-        """Save training history"""
-        filepath = self.checkpoint_dir / "history.json"
-        with open(filepath, 'w') as f:
-            json.dump(self.history, f, indent=2)
-
-
-def train_model(model_config, train_loader, val_loader, epochs=50, device='cuda'):
-    """High-level training function"""
-    
-    model = UNet(**model_config)
-    trainer = Trainer(model, device=device)
-    trainer.fit(train_loader, val_loader, epochs=epochs)
-    
-    return trainer
+        torch.save(ckpt, self.checkpoint_path)

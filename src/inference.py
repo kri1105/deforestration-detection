@@ -1,172 +1,70 @@
-import torch
-import numpy as np
+"""Prediction with a trained forest checkpoint.
+
+`ForestModel.predict_proba` runs the U-Net over an arbitrarily large scaled-reflectance
+array (pipeline.s2) in overlapping tiles and blends them back onto the SAME pixel grid —
+the image is never resized, so the output aligns 1:1 with the input's geotransform.
+"""
+from __future__ import annotations
+
 from pathlib import Path
-from PIL import Image
-import json
+
+import numpy as np
+import torch
 
 from models.unet import UNet
+from pipeline.s2 import BANDS, normalize
+
+DEFAULT_CHECKPOINT = Path(__file__).resolve().parent.parent / "models" / "checkpoint" / "forest_unet.pt"
 
 
-class Inferencer:
-    """Model inference for predictions"""
-    
-    def __init__(self, model_path, device='cuda'):
-        self.device = device
-        self.model = self._load_model(model_path)
-    
-    def _load_model(self, model_path):
-        """Load trained model"""
-        checkpoint = torch.load(model_path, map_location=self.device)
-        model = UNet(in_channels=3, out_channels=1)
-        model.load_state_dict(checkpoint['model_state'])
-        model.to(self.device)
-        model.eval()
-        return model
-    
-    def predict(self, image, threshold=0.5):
-        """Predict forest mask for an image"""
-        with torch.no_grad():
-            # Preprocess
-            image_tensor = self._preprocess(image)
-            
-            # Predict
-            prediction = self.model(image_tensor)
-            
-            # Postprocess
-            mask = self._postprocess(prediction, threshold)
-        
-        return mask
-    
-    def predict_batch(self, images, threshold=0.5):
-        """Predict masks for a batch of images"""
-        predictions = []
-        
-        with torch.no_grad():
-            for image in images:
-                image_tensor = self._preprocess(image)
-                pred = self.model(image_tensor)
-                mask = self._postprocess(pred, threshold)
-                predictions.append(mask)
-        
-        return np.array(predictions)
-    
-    def _preprocess(self, image):
-        """Preprocess image for model"""
-        if isinstance(image, str):
-            image = Image.open(image).convert("RGB")
-        elif isinstance(image, Image.Image):
-            image = image.convert("RGB")
-        
-        # Resize to 256x256
-        image = image.resize((256, 256), Image.BILINEAR)
-        
-        # Normalize
-        image_array = np.array(image, dtype=np.float32) / 255.0
-        
-        # To tensor
-        image_tensor = torch.from_numpy(image_array).permute(2, 0, 1)
-        image_tensor = image_tensor.unsqueeze(0).to(self.device)
-        
-        return image_tensor
-    
-    def _postprocess(self, prediction, threshold=0.5):
-        """Postprocess model output"""
-        # Binary mask
-        mask = (prediction.squeeze(0).squeeze(0).cpu().numpy() > threshold).astype(np.uint8)
-        return mask
+class ForestModel:
+    def __init__(self, ckpt: dict, device: str | torch.device = "cpu"):
+        if tuple(ckpt["preprocessing"]["bands"]) != BANDS:
+            raise ValueError(f"Checkpoint bands {ckpt['preprocessing']['bands']} != pipeline {BANDS}")
+        self.meta = {k: v for k, v in ckpt.items() if k != "model_state"}
+        self.device = torch.device(device)
+        self.model = UNet(**ckpt["model_config"])
+        self.model.load_state_dict(ckpt["model_state"])
+        self.model.to(self.device).eval()
+        pre = ckpt["preprocessing"]
+        self.mean, self.std = pre["mean"], pre["std"]
+        self.threshold = float(ckpt["threshold"])
 
+    @classmethod
+    def load(cls, path=DEFAULT_CHECKPOINT, device="cpu"):
+        return cls(torch.load(path, map_location="cpu"), device)
 
-class ChangeDetection:
-    """Detect deforestation changes between two time periods"""
-    
-    def __init__(self):
-        pass
-    
-    @staticmethod
-    def detect_changes(mask_before, mask_after, min_area=100):
-        """
-        Detect deforestation changes
-        
-        Returns:
-            changes: Boolean mask of changes
-            deforested_pixels: Number of pixels deforested
-            deforested_area: Approximate area in sq km
-        """
-        # Forest to non-forest
-        deforested = mask_before & ~mask_after
-        
-        # Count changes
-        deforested_pixels = np.sum(deforested)
-        
-        # Filter by minimum area
-        from scipy import ndimage
-        labeled, num_features = ndimage.label(deforested)
-        sizes = ndimage.sum(deforested, labeled, range(num_features + 1))
-        
-        # Keep only significant changes
-        significant_mask = np.isin(labeled, np.where(sizes > min_area)[0])
-        
-        # Estimate area (rough conversion: pixels to km²)
-        # Sentinel-2 resolution: 10m per pixel, so 100 pixels = 1 sq km
-        deforested_area = np.sum(significant_mask) / 100.0
-        
-        return significant_mask, deforested_pixels, deforested_area
-    
-    @staticmethod
-    def calculate_forest_cover(mask, pixel_to_km2=0.01):
-        """Calculate forest cover percentage and area"""
-        total_pixels = mask.size
-        forest_pixels = np.sum(mask)
-        
-        forest_percent = 100 * forest_pixels / total_pixels
-        forest_area = forest_pixels * pixel_to_km2
-        
-        return forest_percent, forest_area
+    @torch.no_grad()
+    def predict_proba(self, scaled_refl: np.ndarray, tile=512, overlap=64, batch=4) -> np.ndarray:
+        """float32 [H, W] forest probability; NaN where the input has no data."""
+        x, valid = normalize(scaled_refl, self.mean, self.std)
+        c, h, w = x.shape
+        step = tile - overlap
+        ph = max(tile, int(np.ceil((h - overlap) / step)) * step + overlap)
+        pw = max(tile, int(np.ceil((w - overlap) / step)) * step + overlap)
+        xp = np.pad(x, ((0, 0), (0, ph - h), (0, pw - w)), mode="reflect" if min(h, w) > 1 else "edge")
+        # Smooth blending window so tile seams vanish.
+        ramp = np.hanning(tile).astype(np.float32) + 1e-3
+        win = np.outer(ramp, ramp)
+        acc = np.zeros((ph, pw), np.float32)
+        wsum = np.zeros((ph, pw), np.float32)
+        coords = [(r, c0) for r in range(0, ph - tile + 1, step) for c0 in range(0, pw - tile + 1, step)]
+        for i in range(0, len(coords), batch):
+            chunk = coords[i:i + batch]
+            xb = torch.from_numpy(np.stack([xp[:, r:r + tile, c0:c0 + tile] for r, c0 in chunk])).to(self.device)
+            pb = torch.sigmoid(self.model(xb)).squeeze(1).cpu().numpy()
+            for (r, c0), p in zip(chunk, pb):
+                acc[r:r + tile, c0:c0 + tile] += p * win
+                wsum[r:r + tile, c0:c0 + tile] += win
+        prob = (acc / wsum)[:h, :w]
+        prob[~valid] = np.nan
+        return prob
 
+    def predict_mask(self, scaled_refl: np.ndarray, **kw) -> np.ndarray:
+        """uint8 [H, W]: 1 forest · 0 not forest · 255 no data."""
+        p = self.predict_proba(scaled_refl, **kw)
+        out = (p >= self.threshold).astype(np.uint8)
+        out[np.isnan(p)] = 255
+        return out
 
-class TimeSeriesAnalysis:
-    """Analyze deforestation trends over time"""
-    
-    def __init__(self):
-        self.timestamps = []
-        self.masks = []
-        self.forest_coverage = []
-    
-    def add_observation(self, timestamp, mask):
-        """Add a time-stamped observation"""
-        self.timestamps.append(timestamp)
-        self.masks.append(mask)
-        
-        # Calculate coverage
-        forest_percent = 100 * np.sum(mask) / mask.size
-        self.forest_coverage.append(forest_percent)
-    
-    def get_deforestation_rate(self):
-        """Calculate annual deforestation rate"""
-        if len(self.timestamps) < 2:
-            return None
-        
-        from datetime import datetime
-        
-        # Time difference in years
-        t1 = self.timestamps[0]
-        t2 = self.timestamps[-1]
-        years = (t2 - t1).days / 365.25
-        
-        # Coverage change
-        coverage_change = self.forest_coverage[-1] - self.forest_coverage[0]
-        
-        # Rate per year
-        rate = coverage_change / years
-        
-        return rate
-    
-    def get_summary(self):
-        """Get analysis summary"""
-        return {
-            'num_observations': len(self.timestamps),
-            'initial_coverage': self.forest_coverage[0] if self.forest_coverage else 0,
-            'final_coverage': self.forest_coverage[-1] if self.forest_coverage else 0,
-            'deforestation_rate': self.get_deforestation_rate(),
-            'timestamps': [t.isoformat() for t in self.timestamps]
-        }
+# Change accounting (classes, hectares, patches) lives in pipeline/change.py.

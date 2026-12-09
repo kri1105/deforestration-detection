@@ -14,7 +14,48 @@ html,body,.stApp{background:var(--bg)!important;color:var(--text);font-family:va
   radial-gradient(900px 500px at 25% 40%,rgba(74,222,128,.06),transparent 60%),
   var(--bg)!important}
 header[data-testid="stHeader"]{background:transparent;height:0}
-#MainMenu,footer,[data-testid="stSidebar"],[data-testid="collapsedControl"],[data-testid="stToolbar"]{display:none!important}
+#MainMenu,footer,[data-testid="stToolbar"]{display:none!important}
+
+/* --- sidebar: saved forests --- */
+[data-testid="stSidebar"]{background:var(--panel)!important;border-right:1px dashed var(--line-2)}
+[data-testid="stSidebar"]>div:first-child{background:transparent}
+[data-testid="stSidebar"] .block-container,[data-testid="stSidebarUserContent"]{padding-top:1.2rem}
+[data-testid="collapsedControl"]{color:var(--green)}
+.side-brand{font-family:var(--mono);font-size:12px;letter-spacing:.2em;color:var(--text);display:flex;gap:10px;
+  align-items:center;padding-bottom:12px;margin-bottom:14px;border-bottom:1px dashed var(--line)}
+.side-brand i{width:8px;height:8px;background:var(--green);box-shadow:0 0 10px var(--green)}
+.cur{border:1px dashed var(--line-2);padding:10px 12px}
+.cur-name{font-size:15px;margin-bottom:6px}.cur-name span{color:var(--muted);font-family:var(--mono);font-size:10px;letter-spacing:.12em}
+.cur-row{margin-top:8px;font-size:13px}.cur-row small{display:block;font-family:var(--mono);font-size:9.5px;letter-spacing:.14em;
+  color:var(--muted);text-transform:uppercase}.cur-row span{color:var(--muted);font-size:12px}
+.cur-row b{font-weight:500}.cur-row b.state{color:var(--green);font-family:var(--mono);font-size:11px;letter-spacing:.08em}
+.cur .ids{margin-top:2px}
+.res{font-size:12.5px;line-height:1.5;border-left:2px solid var(--line-2);padding:4px 0 4px 10px;margin:10px 0 6px;color:var(--muted)}
+.res b{color:var(--text);font-family:var(--mono);font-size:11px;font-weight:500}.res .l{color:var(--loss)}
+.res.on{border-left-color:var(--green)}
+.res i{font-style:normal;font-family:var(--mono);font-size:9.5px;letter-spacing:.12em;color:#facc15;text-transform:uppercase;margin-left:6px}
+.mon{font-size:11.5px;line-height:1.6;color:var(--muted);border:1px dashed rgba(74,222,128,.35);padding:6px 9px;margin:8px 0}
+.mon b{color:var(--green);font-family:var(--mono);font-size:10px;letter-spacing:.14em;font-weight:500}.mon .l{color:var(--loss)}
+[data-testid="stSidebar"] .stButton>button{padding:.4rem .6rem;font-size:10.5px}
+[data-testid="stExpander"] details{border:1px dashed var(--line-2)!important;border-radius:0!important;background:transparent}
+[data-testid="stExpander"] summary p{font-family:var(--mono);font-size:11px;letter-spacing:.06em}
+[data-testid="stExpander"] summary:hover svg,[data-testid="stExpander"] summary:hover p{color:var(--green);fill:var(--green)}
+
+/* --- tabs + key/value table --- */
+.stTabs [data-baseweb="tab-list"]{gap:18px;border-bottom:1px dashed var(--line)}
+.stTabs [data-baseweb="tab"]{font-family:var(--mono);letter-spacing:.14em;text-transform:uppercase;padding:6px 0;background:transparent}
+.stTabs [data-baseweb="tab"] p{font-family:var(--mono);font-size:11px}
+.stTabs [aria-selected="true"] p{color:var(--green)}
+.stTabs [data-baseweb="tab-highlight"]{background:var(--green)}
+.stTabs [data-baseweb="tab-border"]{display:none}
+.kv{width:100%;border-collapse:collapse;font-size:12px;margin-top:6px}
+.kv td{border-bottom:1px dashed var(--line);padding:6px 4px;vertical-align:top}
+.kv td:first-child{font-family:var(--mono);font-size:10px;letter-spacing:.12em;color:var(--muted);text-transform:uppercase;white-space:nowrap}
+.kv td:last-child{font-family:var(--mono);font-size:11px;word-break:break-all}
+.note code{font-size:10.5px;color:var(--green-2);background:transparent}
+.stDownloadButton>button{width:100%;background:transparent;color:var(--text);border:1px dashed var(--line-2);border-radius:0;
+  font-family:var(--mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase}
+.stDownloadButton>button:hover{border-color:var(--green);color:var(--green)}
 .block-container{padding:1.1rem 1.6rem 1rem;max-width:1480px}
 h1,h2,h3,h4{font-family:var(--sans)!important;font-weight:400!important;letter-spacing:-.02em}
 p,li,label,span{font-family:var(--sans)}
@@ -51,6 +92,15 @@ p,li,label,span{font-family:var(--sans)}
 .stages li{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px dashed var(--line);color:var(--muted)}
 .stages li.done{color:var(--text)} .stages li.done span:last-child{color:var(--green)}
 .note{font-size:12px;color:var(--muted);border-left:2px solid var(--line-2);padding:4px 0 4px 10px;margin-top:10px;line-height:1.45}
+.banner{border:1px dashed var(--line-2);padding:10px 14px;margin:0 0 14px;font-size:14px;display:flex;gap:10px;align-items:center}
+.banner.ok{border-color:rgba(74,222,128,.45)} .banner.warn{border-color:rgba(250,204,21,.5)} .banner.err{border-color:rgba(255,106,43,.6)}
+.ids{font-family:var(--mono);font-size:10px;color:var(--muted);line-height:1.6;word-break:break-all;margin-top:-4px}
+.card-h{font-family:var(--mono);font-size:11px;letter-spacing:.16em;color:var(--muted);text-transform:uppercase;
+  border-bottom:1px dashed var(--line);padding-bottom:6px;margin-bottom:8px}
+.card-h b{color:var(--text);font-weight:500}
+[data-testid="stImage"] img{border:1px solid var(--line-2)}
+.stSelectbox label p{font-family:var(--mono)!important;font-size:10.5px!important;letter-spacing:.14em;color:var(--muted);text-transform:uppercase}
+.stSelectbox [data-baseweb="select"]>div{background:var(--panel);border:1px solid var(--line-2);border-radius:0}
 
 /* --- widgets --- */
 .stButton>button{width:100%;background:transparent;color:var(--text);border:1px dashed var(--line-2);border-radius:0;
@@ -68,7 +118,7 @@ iframe{border:0}
 
 
 def topbar(step: int, crumb: str = "") -> str:
-    labels = ["EXPLORE", "SELECT", "COMPARE"]
+    labels = ["EXPLORE", "SELECT", "IMAGERY", "COMPARE"]
     steps = "".join(
         f'<span class="{"on" if i + 1 <= step else ""}"><b>[ 0{i + 1} ]</b> {l}</span>'
         for i, l in enumerate(labels)

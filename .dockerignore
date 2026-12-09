@@ -1,0 +1,12 @@
+venv/
+venv-python3.14/
+data/
+workspace/
+models/checkpoint/
+notebooks/
+results/
+**/__pycache__/
+*.pyc
+.git/
+.env
+.env.*

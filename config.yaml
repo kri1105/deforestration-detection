@@ -1,40 +1,50 @@
 # Model Configuration
 model:
-  in_channels: 3
+  in_channels: 4        # Sentinel-2 B04, B03, B02, B08 (red, green, blue, NIR) — see pipeline/s2.py
   out_channels: 1
-  features: 64
+  features: 32
   bilinear: true
 
 # Training Configuration
 training:
   batch_size: 16
-  num_workers: 4
-  learning_rate: 1e-3
-  epochs: 50
-  
+  num_workers: 0        # data is held in memory; worker processes would copy it
+  learning_rate: 1.0e-3 # keep the ".0": YAML reads "1e-3" as text, not a number
+  epochs: 25
+  samples_per_region: 96
+
 # Data Configuration
+# Splits are by GEOGRAPHY (tools/regions.py), never random tiles.
 data:
-  train_size: 0.8
-  val_size: 0.1
-  test_size: 0.1
-  image_size: 256
-  
-# Augmentation Configuration
-augmentation:
-  rotation: 20
-  h_flip: true
-  v_flip: true
-  brightness: 0.2
+  image_size: 256       # training crop size; inference is tiled at native 10 m, never resized
+
+# Augmentation (src/data_loader.py): 90° rotations, flips, ±10 % brightness, ±3 % per band
 
 # Inference Configuration
+# The decision threshold is chosen on the validation regions and stored in the checkpoint.
 inference:
-  threshold: 0.5
-  device: cuda  # or 'cpu'
+  device: auto          # auto | cpu | mps | cuda
 
-# Change Detection Configuration
-change_detection:
-  min_area_pixels: 100  # Minimum area in pixels
-  pixel_to_km2: 0.01   # Conversion factor
+# Forest selection (globe view)
+selection:
+  # Largest boundary a user may draw. A processing-cost guard, not a satellite limit.
+  # At Sentinel-2's 10 m resolution: 1,000 km² ≈ 10 M pixels per date;
+  # 10,000 km² ≈ 100 M pixels per date (≈ one Sentinel-2 tile, needs tiled inference).
+  max_area_km2: 10000
+
+# Request limits and background processing (app)
+limits:
+  detections_per_hour_per_session: 12   # interactive runs one browser session may start per hour
+  max_concurrent_detections: 1          # runs at once in this app process (inline mode); extra users wait
+  # true = the app queues detection for the worker (python -m tools.worker) instead of running it
+  # inside the web process. Use this for any shared / hosted deployment. Env FORESTWATCH_BACKGROUND=1
+  # overrides.
+  background_jobs: false
+
+# Scheduled monitoring (python -m tools.worker)
+monitoring:
+  check_interval_hours: 24
+  lookback_days: 120
 
 # Paths
 paths:

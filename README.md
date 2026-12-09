@@ -5,14 +5,6 @@ sees *that* forest, inspect them side by side, and run a U-Net to measure **poss
 loss** in hectares — with the area that could not be assessed reported separately.
 <div align="center">
 
-# 🌳 ForestWatch Orbital
-
-### Forest change from space — drawn on a globe, measured in hectares, honest about clouds.
-
-Pick any tropical forest on a 3D Earth, choose two dated Sentinel-2 observations by how clearly each
-one sees *that* forest, compare them side by side, and let a validated U-Net measure
-**possible forest loss** — with the area that could not be seen reported separately, never guessed.
-
 <br>
 
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white)
